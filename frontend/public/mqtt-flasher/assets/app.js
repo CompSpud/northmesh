@@ -98,9 +98,8 @@ const capOverall = document.getElementById("cap-overall");
 const capSummary = document.getElementById("cap-summary");
 
 let firmwareData = window.FIRMWARE_DATA || { boards: [] };
-const FIRMWARE_FETCH_VERSION = "20260629-waveshare";
-const REMOTE_FLASHER_ROOT = "https://raw.githubusercontent.com/gadgethd/MeshCore-MQTT-Webflasher/master/";
-const REQUIRED_FIRMWARE_VERSION = "v1.16.0";
+const FIRMWARE_FETCH_VERSION = "20270101-mqtt";
+const MINIMUM_FIRMWARE_VERSION = "v1.16.0";
 const UI_MODE_STORAGE_KEY = "meshcore-mqtt-ui-mode";
 const UI_MODES = {
   SIMPLE: "simple",
@@ -269,80 +268,6 @@ const NORTHMESH_MQTT_DEFAULTS = {
   iata: "uk",
   retainStatus: "0"
 };
-const NORTHMESH_FIRMWARE_OVERRIDES = {
-  Heltec_v3_repeater: {
-    id: "Heltec_v3_repeater",
-    label: "Heltec v3 Repeater",
-    firmwareName: "meshcore",
-    firmwareVersion: "v1.16.0",
-    hardwareStatus: "Official MeshCore release",
-    manifestPath: "https://github.com/meshcore-dev/MeshCore/releases/tag/repeater-v1.16.0",
-    artifactBase: "https://github.com/meshcore-dev/MeshCore/releases/download/repeater-v1.16.0/",
-    artifacts: {
-      full: "Heltec_v3_repeater-v1.16.0-07a3ca9-merged.bin",
-      update: "Heltec_v3_repeater-v1.16.0-07a3ca9.bin"
-    }
-  },
-  Heltec_t114_repeater: {
-    id: "Heltec_t114_repeater",
-    label: "Heltec T114 Repeater",
-    firmwareName: "meshcore",
-    firmwareVersion: "v1.16.0",
-    chipFamily: "nRF52",
-    hardwareStatus: "Official MeshCore UF2 release",
-    manifestPath: "https://github.com/meshcore-dev/MeshCore/releases/tag/repeater-v1.16.0",
-    artifactBase: "https://github.com/meshcore-dev/MeshCore/releases/download/repeater-v1.16.0/",
-    flashMethod: "uf2",
-    artifacts: {
-      full: "Heltec_t114_repeater-v1.16.0-07a3ca9.uf2",
-      update: "Heltec_t114_repeater-v1.16.0-07a3ca9.zip"
-    }
-  },
-  waveshare_rp2040_lora_repeater: {
-    id: "waveshare_rp2040_lora_repeater",
-    label: "Waveshare RP2040 LoRa Repeater",
-    firmwareName: "meshcore",
-    firmwareVersion: "v1.16.0",
-    chipFamily: "RP2040",
-    hardwareStatus: "Official MeshCore UF2 release",
-    manifestPath: "https://github.com/meshcore-dev/MeshCore/releases/tag/repeater-v1.16.0",
-    artifactBase: "https://github.com/meshcore-dev/MeshCore/releases/download/repeater-v1.16.0/",
-    flashMethod: "uf2",
-    artifacts: {
-      full: "waveshare_rp2040_lora_repeater-v1.16.0-07a3ca9.uf2",
-      update: "waveshare_rp2040_lora_repeater-v1.16.0-07a3ca9.bin"
-    }
-  },
-  T_Beam_S3_Supreme_SX1262_repeater: {
-    id: "T_Beam_S3_Supreme_SX1262_repeater",
-    label: "T-Beam S3 Supreme SX1262 Repeater",
-    firmwareName: "meshcore",
-    firmwareVersion: "v1.16.0",
-    chipFamily: "ESP32-S3",
-    hardwareStatus: "Official MeshCore release",
-    manifestPath: "https://github.com/meshcore-dev/MeshCore/releases/tag/repeater-v1.16.0",
-    artifactBase: "https://github.com/meshcore-dev/MeshCore/releases/download/repeater-v1.16.0/",
-    artifacts: {
-      full: "T_Beam_S3_Supreme_SX1262_repeater-v1.16.0-07a3ca9-merged.bin",
-      update: "T_Beam_S3_Supreme_SX1262_repeater-v1.16.0-07a3ca9.bin"
-    }
-  }
-};
-
-function applyNorthMeshFirmwareOverrides(data) {
-  if (!Array.isArray(data?.boards)) return data;
-  const seenBoardIds = new Set(data.boards.map((board) => board.id));
-  const missingOverrides = Object.values(NORTHMESH_FIRMWARE_OVERRIDES)
-    .filter((board) => !seenBoardIds.has(board.id));
-  return {
-    ...data,
-    boards: data.boards.map((board) => ({
-      ...board,
-      ...(NORTHMESH_FIRMWARE_OVERRIDES[board.id] || {})
-    })).concat(missingOverrides)
-  };
-}
-
 function humanFlashPackage(board) {
   if (!board) return "Unavailable";
   if (board.flashMethod === "uf2") {
@@ -355,7 +280,12 @@ function humanFlashPackage(board) {
 }
 
 function selectedFirmwareIsCurrent() {
-  return String(currentBoard?.firmwareVersion || "").trim() === REQUIRED_FIRMWARE_VERSION;
+  const parse = (version) => (String(version || "").match(/^v?(\d+)\.(\d+)\.(\d+)/) || []).slice(1).map(Number);
+  const selected = parse(currentBoard?.firmwareVersion);
+  const minimum = parse(MINIMUM_FIRMWARE_VERSION);
+  if (selected.length !== 3) return false;
+  const difference = selected.map((part, index) => part - minimum[index]).find((part) => part !== 0);
+  return (difference ?? 0) >= 0;
 }
 
 function boardUsesUf2Flash(board = currentBoard) {
@@ -363,7 +293,7 @@ function boardUsesUf2Flash(board = currentBoard) {
 }
 
 function explainFirmwareVersionMismatch() {
-  return `Selected firmware is ${currentBoard?.firmwareVersion || "unknown"}, but NorthMesh requires ${REQUIRED_FIRMWARE_VERSION}.`;
+  return `Selected firmware is ${currentBoard?.firmwareVersion || "unknown"}, but NorthMesh requires ${MINIMUM_FIRMWARE_VERSION} or newer.`;
 }
 
 function explainFlashUnavailable() {
@@ -382,12 +312,6 @@ function explainFlashUnavailable() {
 function resolveFirmwarePath(path) {
   if (/^https?:\/\//i.test(path)) {
     return path;
-  }
-  if (firmwareData?.sourceRoot && path.startsWith("/mqtt-flasher/")) {
-    return new URL(path.replace(/^\/mqtt-flasher\//, ""), firmwareData.sourceRoot).toString();
-  }
-  if (firmwareData?.sourceRoot && path.startsWith("/firmware/")) {
-    return new URL(path.replace(/^\//, ""), firmwareData.sourceRoot).toString();
   }
   return new URL(path, window.location.href).toString();
 }
@@ -893,23 +817,6 @@ async function fetchFirmwareDataModule(url) {
   }
 
   return JSON.parse(match[1]);
-}
-
-async function loadLatestFirmwareData(branch = "main") {
-  const branchPath = branch === "dev" ? "assets/firmware-data-dev.js" : "assets/firmware-data.js";
-  const sourceRoot = REMOTE_FLASHER_ROOT;
-  const dataUrl = new URL(branchPath, sourceRoot);
-  dataUrl.searchParams.set("v", FIRMWARE_FETCH_VERSION);
-  const data = await fetchFirmwareDataModule(dataUrl.toString());
-
-  if (!Array.isArray(data.boards) || data.boards.length === 0) {
-    throw new Error("Firmware data did not include any boards");
-  }
-
-  return {
-    ...data,
-    sourceRoot
-  };
 }
 
 function updateModeButtons() {
@@ -1492,34 +1399,11 @@ async function loadFirmwareDataForBranch(branch) {
 
   try {
     const isMain = branch === "main";
-    try {
-      firmwareData = applyNorthMeshFirmwareOverrides(await loadLatestFirmwareData(branch));
-      boardManifestCache.clear();
-
-      const branchLabel = isMain ? "" : ` (${branch.toUpperCase()})`;
-      firmwareVersion.textContent = `${firmwareData.boards[0]?.firmwareVersion || "Unknown"}${branchLabel}`;
-      firmwareFamily.textContent = `${firmwareData.boards[0]?.firmwareName || "meshcore-mqtt"}${branchLabel}`;
-
-      populateBoards();
-
-      if (currentBoard) {
-        const newBoard = firmwareData.boards.find((b) => b.id === currentBoard.id);
-        if (newBoard) {
-          setBoardDetails(newBoard, { userSelected: true });
-        }
-      }
-
-      appendLog(`Loaded ${firmwareData.boards.length} current board definitions from upstream firmware data.`);
-      return;
-    } catch (remoteError) {
-      appendLog(`Current firmware data unavailable: ${remoteError.message}. Using bundled firmware data.`);
-    }
-
     const bundledDataUrl = isMain
       ? "/mqtt-flasher/assets/firmware-data.js"
       : `/mqtt-flasher/assets/firmware-data-${branch}.js`;
     const bundledData = await fetchFirmwareDataModule(bundledDataUrl);
-    firmwareData = applyNorthMeshFirmwareOverrides(bundledData);
+    firmwareData = bundledData;
     boardManifestCache.clear();
 
     const branchLabel = isMain ? "" : ` (${branch.toUpperCase()})`;
@@ -2910,6 +2794,15 @@ async function buildFlashArtifacts(board, kind) {
   const imagePath = `${board.artifactBase}${imageName}`;
   const imageData = await fetchBinary(imagePath);
   appendLog(`Fetched ${imageName} (${imageData.byteLength} bytes).`);
+  const expectedHash = board.sha256?.[kind];
+  if (expectedHash) {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", imageData));
+    const actualHash = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (actualHash !== expectedHash) {
+      throw new Error(`${imageName} failed its checksum, so nothing was written`);
+    }
+    appendLog("Firmware checksum verified.");
+  }
   return [
     {
       imageName,

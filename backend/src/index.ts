@@ -5,9 +5,9 @@ import { WebSocketServer } from 'ws'
 import { MQTTClient, MeshPacket, NodeStatus } from './mqtt/client.js'
 import { WebSocketManager } from './ws/server.js'
 import { apiRouter } from './api/index.js'
-import { loadNodes, upsertNode } from './db/client.js'
+import { loadNodes, markNodeOffline, upsertNode } from './db/client.js'
 
-type RuntimeNode = NodeStatus & {
+type RuntimeNode = Omit<NodeStatus, 'reported_online' | 'retained'> & {
   last_seen: number
   is_online: boolean
   is_manual?: boolean
@@ -43,6 +43,7 @@ const wsManager = new WebSocketManager(wss, (send) => {
   })
 })
 
+const ONLINE_TIMEOUT_MS = 5 * 60 * 1000
 const nodes = new Map<string, RuntimeNode>()
 let packets: MeshPacket[] = []
 
@@ -69,6 +70,8 @@ function broadcastInit(): void {
 }
 
 function nodeFromRow(row: Awaited<ReturnType<typeof loadNodes>>[number]): RuntimeNode {
+  const lastSeen = row.last_seen ? new Date(row.last_seen).getTime() : 0
+  const isRecent = Date.now() - lastSeen <= ONLINE_TIMEOUT_MS
   return {
     node_id: row.node_id,
     name: row.name,
@@ -79,8 +82,9 @@ function nodeFromRow(row: Awaited<ReturnType<typeof loadNodes>>[number]): Runtim
     model: row.hardware_model ?? undefined,
     is_manual: row.is_manual ?? false,
     is_mqtt_node: row.is_mqtt_node ?? false,
-    last_seen: row.last_seen ? new Date(row.last_seen).getTime() : 0,
-    is_online: row.is_online ?? false,
+    last_seen: lastSeen,
+    // Manual nodes never report in, so their stored flag is all there is
+    is_online: (row.is_online ?? false) && (row.is_manual || isRecent),
   }
 }
 
@@ -110,7 +114,8 @@ async function syncNodesFromDatabase(): Promise<void> {
       is_manual: incoming.is_manual ?? existing.is_manual ?? false,
       is_mqtt_node: incoming.is_mqtt_node ?? existing.is_mqtt_node ?? false,
       last_seen: Math.max(existing.last_seen, incoming.last_seen),
-      is_online: incoming.is_manual ? incoming.is_online : existing.is_online || incoming.is_online,
+      // For nodes that report in, live messages decide this, not the database copy
+      is_online: incoming.is_manual ? incoming.is_online : existing.is_online,
     }
 
     if (JSON.stringify(existing) !== JSON.stringify(merged)) {
@@ -147,7 +152,8 @@ mqtt.on('packet', (data) => {
 
   const existingNode = nodes.get(packet.rxNodeId)
   if (existingNode) {
-    existingNode.last_seen = packet.ts
+    // Use arrival time: a repeater's own clock can be wrong after a reboot
+    existingNode.last_seen = Date.now()
     existingNode.is_online = true
     existingNode.is_manual = false
     existingNode.is_mqtt_node = true
@@ -161,7 +167,7 @@ mqtt.on('packet', (data) => {
       role: 2,
       lat: packet.lat,
       lon: packet.lon,
-      last_seen: packet.ts,
+      last_seen: Date.now(),
       is_online: true,
       is_manual: false,
       is_mqtt_node: true,
@@ -183,10 +189,22 @@ mqtt.on('packet', (data) => {
 })
 
 mqtt.on('status', (data) => {
-  const status = data as NodeStatus
+  const { reported_online, retained, ...status } = data as NodeStatus
   const now = Date.now()
 
   const existing = nodes.get(status.node_id)
+
+  // An offline notice, or a saved message replayed when we reconnect, is not a sign of life
+  if (!reported_online || retained) {
+    if (!existing) return
+    if (!reported_online && !existing.is_manual) {
+      existing.is_online = false
+      wsManager.broadcast({ type: 'node_update', data: existing })
+      void markNodeOffline(status.node_id)
+    }
+    return
+  }
+
   const isFirstSeen = !existing
 
   const node: RuntimeNode = {
@@ -240,10 +258,11 @@ setInterval(() => {
   nodes.forEach((node) => {
     if (node.is_manual) return
 
-    if (now - node.last_seen > 300000) {
+    if (now - node.last_seen > ONLINE_TIMEOUT_MS) {
       if (node.is_online) {
         node.is_online = false
         wsManager.broadcast({ type: 'node_update', data: node })
+        void markNodeOffline(node.node_id)
       }
     }
   })

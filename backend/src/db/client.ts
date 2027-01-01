@@ -83,6 +83,14 @@ export async function loadNodes(): Promise<Array<{
   }
 }
 
+export async function markNodeOffline(nodeId: string): Promise<void> {
+  try {
+    await db.query('UPDATE nodes SET is_online = FALSE WHERE node_id = $1 AND is_manual = FALSE', [nodeId])
+  } catch (error) {
+    console.error(`[DB] Failed to mark node ${nodeId} offline:`, error)
+  }
+}
+
 export async function getNodeLocation(nodeId: string): Promise<{ lat: number; lon: number } | null> {
   try {
     const result = await db.query<{ lat: number; lon: number }>(

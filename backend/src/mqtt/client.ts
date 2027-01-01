@@ -44,6 +44,9 @@ export interface NodeStatus {
   lat?: number
   lon?: number
   role?: number
+  reported_online: boolean
+  // Set when the broker replayed a saved message rather than the node sending it just now
+  retained: boolean
 }
 
 
@@ -57,7 +60,7 @@ export class MQTTClient {
   private broker: string
   private topics: string[]
   private seenPackets = new Map<string, number>()
-  private seenAdverts = new Map<string, number>()
+  private seenAdverts = new Map<string, { at: number; online: boolean }>()
 
   constructor(options: MQTTClientOptions) {
     this.broker = options.broker
@@ -193,7 +196,7 @@ export class MQTTClient {
     }
   }
 
-  private parseStatus(topic: string, payload: Buffer): NodeStatus | null {
+  private parseStatus(topic: string, payload: Buffer, retained: boolean): NodeStatus | null {
     try {
       const parts = topic.split('/')
       if (parts.length < 4) return null
@@ -207,10 +210,14 @@ export class MQTTClient {
       const nodeId = inner.origin_id || data.rx_node_id || parts[2]
       const name = inner.origin || inner.name || 'Unknown'
 
+      const online = String(inner.status ?? data.status ?? '').toLowerCase() !== 'offline'
+
       const key = `${nodeId}-${name}`
       const now = Date.now()
-      if (this.seenAdverts.has(key) && now - this.seenAdverts.get(key)! < 60000) return null
-      this.seenAdverts.set(key, now)
+      const seen = this.seenAdverts.get(key)
+      // Saved messages must not hide a live one; a change of state always gets through
+      if (seen && seen.online === online && now - seen.at < 60000) return null
+      if (!retained) this.seenAdverts.set(key, { at: now, online })
 
       const lat = inner.lat ?? inner.latitude ?? inner.location?.lat ?? inner.location?.latitude ?? undefined
       const lon = inner.lon ?? inner.longitude ?? inner.location?.lon ?? inner.location?.longitude ?? undefined
@@ -224,6 +231,8 @@ export class MQTTClient {
         client_version: inner.client_version || '',
         stats: inner.stats,
         role: 2,
+        reported_online: online,
+        retained,
         lat: typeof lat === 'number' ? lat : undefined,
         lon: typeof lon === 'number' ? lon : undefined,
       }
@@ -257,7 +266,7 @@ export class MQTTClient {
       })
     })
 
-    this.client.on('message', (topic, payload) => {
+    this.client.on('message', (topic, payload, message) => {
       try {
         const parsed = JSON.parse(payload.toString())
         console.log(`[MQTT] ${topic}`, JSON.stringify(parsed).slice(0, 300))
@@ -270,7 +279,7 @@ export class MQTTClient {
           this.emit('packet', result.packet)
         }
       } else if (topic.endsWith('/status')) {
-        const status = this.parseStatus(topic, payload)
+        const status = this.parseStatus(topic, payload, message.retain)
         if (status) {
           this.emit('status', status)
         }
